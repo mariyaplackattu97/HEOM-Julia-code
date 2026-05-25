@@ -1,0 +1,2404 @@
+using HierarchicalEOM  # this automatically loads `QuantumToolbox`
+using CairoMakie       # for plotting results
+CairoMakie.activate!(type = "svg")
+using JLD2
+using Plots
+using LinearAlgebra
+using DataFrames
+#with 2 qubits interacting with a bath and initial state is|11>
+N = 3 #truncated to N levels
+# operators
+a_1 = destroy(N)
+I_1 = qeye(N)
+a_2 = destroy(N)
+I_2 = qeye(N)
+w_q = 1  # qubit frequency 5 GHz
+E_c = -0.2    # anharmonicity
+#constructing transmon hamiltonian
+H_1 = a_1' * a_1 + E_c/(2 * w_q) * a_1' * a_1' * a_1 * a_1
+H_2 = a_2' * a_2 + E_c/(2 * w_q) * a_2' * a_2' * a_2 * a_2
+H_q = tensor(H_1, I_2) + tensor(I_1, H_2)
+ 
+#coupling operator
+X = tensor(a_1 + a_1' , I_2) + tensor(I_1 , a_2 + a_2')
+num =  tensor(a_1' * a_1 , I_2) + tensor(I_1, a_2' *a_2)
+ 
+lambda = 0.2/w_q        #λ   reorganization energy
+gamma = lambda/2                   #  Γ =1.0/w_q       # Drude cutoff (bath memory scale)
+kT  = 0.0416943   # temperature : 10 mk
+No_exp = 90
+Bath = Boson_DrudeLorentz_Pade(X, gamma , lambda  , kT, No_exp)
+ 
+# initial state
+psi_0 = tensor( basis(N,0), basis(N,0) )
+tlist_test = range(0, 0.1, length=200)
+Bath_test = Boson_DrudeLorentz_Pade(X, gamma , lambda  , kT, 500);
+Ct = correlation_function(Bath, tlist_test);
+Ct2 = correlation_function(Bath_test, tlist_test);
+ 
+# plot
+fig = Figure()
+ax = Axis(fig[1, 1], xlabel = L"t", ylabel = L"C(t)",title = "Bath Correlation")
+lines!(ax, tlist_test, real(Ct2), label = L"$N=500$ (real part)", linestyle = :solid)
+lines!(ax, tlist_test, real(Ct),  label = L"$N=90$ (real part)", linestyle = :dash)
+lines!(ax, tlist_test, imag(Ct2), label = L"$N=500$ (imag part)", linestyle = :solid)
+lines!(ax, tlist_test, imag(Ct),  label = L"$N=90$ (imag part)", linestyle = :dash)
+axislegend(ax, position = :rt)
+fig
+ # constructing HEOMLS
+ tier = 2
+M_HEOM = M_Boson(H_q, tier, Bath)
+ 
+# Solving time evolution of ADOs
+ t_list = 0: 0.001 :5
+sol_H = HEOMsolve(M_HEOM,  psi_0, t_list; saveat = t_list,e_ops = [X,num])
+
+# FOR TWO 5-LEVEL TRANSMONS (QUQUINTS)
+# Hilbert space dimension:
+# 5 × 5 = 25
+# SAVE DENSITY MATRICES
+file = jldopen(
+    "heom_density_data_ququint_00_lambda_0.2_gamma_0.1_run1.jld2",
+    "w";
+    compress = true
+)
+# Save time array
+file["t_list"] = collect(t_list)
+# Number of time steps
+n_steps = length(sol_H.ados)
+# Hilbert space dimension
+dim = size(sol_H.ados[1][1], 1)
+println("Hilbert space dimension = ", dim)
+# POPULATION STORAGE
+populations = zeros(Float64, dim, n_steps)
+# SAVE DENSITY MATRICES + POPULATIONS
+
+for i in 1:n_steps
+    ρ_t = Matrix(sol_H.ados[i][1])
+    # Save full density matrix
+    file["rho_$i"] = ρ_t
+    # Save populations
+    populations[:, i] = real.(diag(ρ_t))
+end
+# Save populations
+file["populations"] = populations
+close(file)
+# CHECK TRACE STABILITY
+ρ = Matrix(sol_H.ados[end][1])
+println("Trace = ", real(tr(ρ)))
+# LOAD DATA
+@load "heom_density_data_ququint_00_lambda_0.2_gamma_0.1_run1.jld2"    populations    t_list
+# PLOT POPULATIONS
+fig1 = Figure(resolution = (1200,800))
+ax1 = Axis(
+    fig1[1,1],
+    xlabel = "Time",
+    ylabel = "Population",
+    title  = "Time Evolution of Two 5-Level Transmon Populations"
+)
+dim = size(populations, 1)
+# BASIS LABELS FOR TWO 5-LEVEL TRANSMONS
+labels = [
+    "|00⟩","|01⟩","|02⟩","|03⟩","|04⟩",
+    "|10⟩","|11⟩","|12⟩","|13⟩","|14⟩",
+    "|20⟩","|21⟩","|22⟩","|23⟩","|24⟩",
+    "|30⟩","|31⟩","|32⟩","|33⟩","|34⟩",
+    "|40⟩","|41⟩","|42⟩","|43⟩","|44⟩"
+]
+# PLOT POPULATIONS
+for i in 1:dim
+    lines!(
+        ax1,
+        t_list,
+        populations[i, :],
+        linewidth = 2,
+        label = labels[i]
+    )
+end
+axislegend(
+    ax1,
+    position = :rt,
+    nbanks = 2
+)
+fig1
+# LOAD FILE FOR COHERENCES
+file = jldopen(
+    "heom_density_data_ququint_00_lambda_0.2_gamma_0.1_run1.jld2",
+    "r"
+)
+t_list = file["t_list"]
+n_steps = length(t_list)
+
+# SINGLE COHERENCE
+# coherence between |00⟩ and |11⟩
+i, j = 1, 7
+# PREALLOCATE
+coh_real = zeros(n_steps)
+coh_imag = zeros(n_steps)
+coh_abs = zeros(n_steps)
+# EXTRACT COHERENCE
+for k in 1:n_steps
+    ρ = file["rho_$k"]
+    coh = ρ[i, j]
+    coh_real[k] = real(coh)
+    coh_imag[k] = imag(coh)
+    coh_abs[k] = abs(coh)
+end
+# PLOT SINGLE COHERENCE
+fig2 = Figure()
+ax2 = Axis(
+    fig2[1,1],
+    xlabel = "Time",
+    ylabel = "Coherence",
+    title  = "Coherence Evolution"
+)
+lines!(
+    ax2,
+    t_list,
+    coh_real,
+    linewidth = 2,
+    linestyle = :solid,
+    label = "Real"
+)
+lines!(
+    ax2,
+    t_list,
+    coh_imag,
+    linewidth = 2,
+    linestyle = :dash,
+    label = "Imag"
+)
+lines!(
+    ax2,
+    t_list,
+    coh_abs,
+    linewidth = 2,
+    linestyle = :dot,
+    label = "|ρᵢⱼ|"
+)
+axislegend(ax2, position = :rt)
+fig2
+# MULTIPLE OFF-DIAGONAL COHERENCES
+# Some example coherences
+#
+pairs = [
+    # low-lying coherences
+    (1,2),
+    (1,6),
+    (1,7),
+    # higher excitation coherences
+    (1,13),
+    (1,25),
+    # cross coherences
+    (5,21),
+    (10,16),
+    (7,19),
+    (13,25)
+]
+
+# PLOT MULTIPLE COHERENCES
+fig3 = Figure(resolution = (1000,700))
+ax3 = Axis(
+    fig3[1,1],
+    xlabel = "Time",
+    ylabel = "|ρᵢⱼ|",
+    title  = "Time Evolution of Off-Diagonal Elements"
+)
+for (i,j) in pairs
+    coh = [
+        abs(file["rho_$k"][i,j])
+        for k in 1:n_steps
+    ]
+    lines!(
+        ax3,
+        t_list,
+        coh,
+        linewidth = 2,
+        label = "|$i⟩⟨$j|"
+    )
+end
+axislegend(
+    ax3,
+    position = :rt
+)
+fig3
+close(file)
+
+
+#---------------------------
+#-------------------for 3 level transmons
+# SAVE DENSITY MATRICES
+file = jldopen(
+    "heom_density_data_qutrit_00_lambda_0.2_gamma_0.1_run25.jld2",
+    "w";
+    compress = true
+)
+
+# Save time array
+file["t_list"] = collect(t_list)
+
+# Number of time steps
+n_steps = length(sol_H.ados)
+
+# Dimension of Hilbert space
+#
+# two qutrits:
+# 3 × 3 = 9
+#
+
+dim = size(sol_H.ados[1][1], 1)
+
+#----------------------------------------------------------
+# Population storage
+#----------------------------------------------------------
+
+populations = zeros(Float64, dim, n_steps)
+
+#----------------------------------------------------------
+# Save density matrices + populations
+#----------------------------------------------------------
+
+for i in 1:n_steps
+
+    ρ_t = Matrix(sol_H.ados[i][1])
+
+    # Save density matrix
+    file["rho_$i"] = ρ_t
+
+    # Diagonal populations
+    populations[:, i] = real.(diag(ρ_t))
+end
+
+# Save populations
+file["populations"] = populations
+
+close(file)
+# CHECK TRACE STABILITY
+ρ = Matrix(sol_H.ados[end][1])
+
+println("Trace = ", real(tr(ρ)))
+# LOAD DATA
+@load "heom_density_data_qutrit_00_lambda_0.2_gamma_0.1_run25.jld2" \
+    populations \
+    t_list
+# PLOT POPULATIONS
+fig1 = Figure()
+
+ax1 = Axis(
+    fig1[1,1],
+    xlabel = "Time",
+    ylabel = "Population",
+    title  = "Time Evolution of Qutrit Populations"
+)
+
+dim = size(populations, 1)
+
+#----------------------------------------------------------
+# Basis labels for two qutrits
+#----------------------------------------------------------
+
+labels = [
+    "|00⟩",
+    "|01⟩",
+    "|02⟩",
+    "|10⟩",
+    "|11⟩",
+    "|12⟩",
+    "|20⟩",
+    "|21⟩",
+    "|22⟩"
+]
+
+#----------------------------------------------------------
+# Plot populations
+#----------------------------------------------------------
+
+for i in 1:dim
+
+    lines!(
+        ax1,
+        t_list,
+        populations[i, :],
+        label = labels[i]
+    )
+end
+
+axislegend(ax1, position = :rt)
+
+fig1
+# LOAD FILE FOR COHERENCES
+file = jldopen(
+    "heom_density_data_qutrit_00_lambda_0.2_gamma_0.1_run25.jld2",
+    "r"
+)
+
+t_list = file["t_list"]
+
+n_steps = length(t_list)
+# SINGLE COHERENCE
+# Example:
+# coherence between |00⟩ and |11⟩
+#
+
+i, j = 1, 5
+
+#----------------------------------------------------------
+# Preallocate
+#----------------------------------------------------------
+
+coh_real = zeros(n_steps)
+
+coh_imag = zeros(n_steps)
+
+coh_abs = zeros(n_steps)
+
+#----------------------------------------------------------
+# Extract coherence
+#----------------------------------------------------------
+
+for k in 1:n_steps
+
+    ρ = file["rho_$k"]
+
+    coh = ρ[i, j]
+
+    coh_real[k] = real(coh)
+
+    coh_imag[k] = imag(coh)
+
+    coh_abs[k] = abs(coh)
+end
+# PLOT SINGLE COHERENCE
+fig2 = Figure()
+
+ax2 = Axis(
+    fig2[1,1],
+    xlabel = "Time",
+    ylabel = "Coherence",
+    title  = "Coherence |$(i)⟩⟨$(j)|"
+)
+
+lines!(
+    ax2,
+    t_list,
+    coh_real,
+    label = "Real",
+    linestyle = :solid
+)
+
+lines!(
+    ax2,
+    t_list,
+    coh_imag,
+    label = "Imag",
+    linestyle = :dash
+)
+
+lines!(
+    ax2,
+    t_list,
+    coh_abs,
+    label = "|ρᵢⱼ|",
+    linestyle = :dot
+)
+
+axislegend(ax2, position = :rt)
+
+fig2
+# MULTIPLE OFF-DIAGONAL COHERENCES
+# Some important qutrit coherences
+pairs = [
+    (1,2),
+    (1,4),
+    (1,5),
+    (2,4),
+    (2,5),
+    (4,5),
+    (1,9),
+    (3,7)
+]
+
+#----------------------------------------------------------
+# Plot
+#----------------------------------------------------------
+
+fig3 = Figure()
+
+ax3 = Axis(
+    fig3[1,1],
+    xlabel = "Time",
+    ylabel = "|ρᵢⱼ|",
+    title  = "Time Evolution of Off-Diagonal Elements"
+)
+
+for (i,j) in pairs
+
+    coh = [
+        abs(file["rho_$k"][i,j])
+        for k in 1:n_steps
+    ]
+
+    lines!(
+        ax3,
+        t_list,
+        coh,
+        label = "|$i⟩⟨$j|"
+    )
+end
+
+axislegend(ax3)
+
+fig3
+
+close(file)
+
+#-------------------------------------------
+# generalised concurrence for mixed state of two qutrits
+# PARTIAL TRACE OVER SUBSYSTEM B
+function partial_trace_B(ρ::Matrix{ComplexF64}, N::Int)
+
+    ρA = zeros(ComplexF64, N, N)
+
+    for i in 1:N
+        for j in 1:N
+            for k in 1:N
+
+                row = (i-1)*N + k
+                col = (j-1)*N + k
+
+                ρA[i,j] += ρ[row, col]
+            end
+        end
+    end
+
+    return ρA
+end
+# APPROXIMATE MIXED-STATE QUTRIT CONCURRENCE
+#
+# C ≈ sqrt( d/(d-1) * (1 - Tr(ρA²)) )
+#
+# d = 3
+function mixed_qutrit_concurrence(ρ::Matrix{ComplexF64})
+
+    d = 3
+
+    #------------------------------------------------------
+    # Hermitian safety
+    #------------------------------------------------------
+
+    ρ = (ρ + ρ') / 2
+
+    #------------------------------------------------------
+    # Normalize
+    #------------------------------------------------------
+
+    ρ /= real(tr(ρ))
+
+    #------------------------------------------------------
+    # Reduced density matrix
+    #------------------------------------------------------
+
+    ρA = partial_trace_B(ρ, d)
+
+    #------------------------------------------------------
+    # Purity
+    #------------------------------------------------------
+
+    purity = real(tr(ρA * ρA))
+
+    #------------------------------------------------------
+    # Approximate concurrence
+    #------------------------------------------------------
+
+    C = sqrt(
+        (d / (d - 1)) * (1 - purity)
+    )
+
+    # Numerical safety
+    C = max(real(C), 0.0)
+
+    return C
+end
+# EXTRACT HEOM DENSITY MATRICES
+rho_list = [ados_t[1] for ados_t in sol_H.ados]
+# TIME ARRAY
+tlist =0:0.005:10
+# COMPUTE APPROXIMATE CONCURRENCE
+C_list_1 = Float64[]
+
+for ρ_obj in rho_list
+
+    ρ = Matrix(ρ_obj.data)
+
+    C = mixed_qutrit_concurrence(ρ)
+
+    push!(C_list_1, C)
+end
+scaled_time_1 = w_q .* tlist
+# SAVE DATA
+@save "mixed_qutrit_concurrence_00_lambda_0.2_gamma_0.1_run25.jld2"     scaled_time_1
+    C_list_1
+fig = Figure()
+
+ax = Axis(
+    fig[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "Approx. Concurrence",
+    title  = "Mixed-State Qutrit Concurrence"
+)
+
+lines!(
+    ax,
+    scaled_time_1,
+    C_list_1,
+    linewidth = 2
+)
+
+fig
+#----------------------------------------
+#For concurrence of two 3,5 level transmons using projection to 4X4 quit subspace
+#-----------------------------------
+#-----------------------------------
+# Robust concurrence (stable for HEOM)
+function concurrence_projection_qubit_subspace(ρ_in)
+ 
+    ρ = Matrix(ρ_in)
+ 
+    # enforce Hermiticity
+    ρ = (ρ + ρ') / 2
+ 
+    # normalize
+    trρ = real(tr(ρ))
+    if trρ < 1e-14
+        return 0.0
+    end
+    ρ /= trρ
+ 
+    # spin-flip
+    Y = kron(σy, σy)
+    ρ_tilde = Y * conj(ρ) * Y
+ 
+    # R matrix
+    R = ρ * ρ_tilde
+    R = (R + R') / 2
+ 
+    # eigenvalues
+    λ = real.(eigvals(Hermitian(R)))
+    λ = max.(λ, 0.0)
+    λ = sort(λ, rev=true)
+ 
+    # concurrence
+    C = sqrt(λ[1]) - sqrt(λ[2]) - sqrt(λ[3]) - sqrt(λ[4])
+ 
+    return max(0.0, real(C))
+end
+ 
+#-----------------------------------
+# Projection to qubit subspace (for 2 qutrits)
+function project_to_qubit_subspace(ρ::Matrix{ComplexF64}, N::Int)
+ 
+    idx(i,j) = i*N + j + 1   # i,j = 0,1,2
+ 
+    indices = [
+        idx(0,0),  # |00>
+        idx(0,1),  # |01>
+        idx(1,0),  # |10>
+        idx(1,1)   # |11>
+    ]
+ 
+    ρq = ρ[indices, indices]
+ 
+    # normalize
+    trρ = real(tr(ρq))
+    if trρ < 1e-14
+        return zeros(ComplexF64, 4,4)
+    end
+    ρq /= trρ
+ 
+    # enforce Hermiticity
+    ρq = (ρq + ρq') / 2
+ 
+    return ρq
+end
+ 
+#-----------------------------------
+# Qubit population (to monitor leakage)
+function qubit_population(ρ::Matrix{ComplexF64}, N::Int)
+ 
+    idx(i,j) = i*N + j + 1
+ 
+    indices = [
+        idx(0,0),
+        idx(0,1),
+        idx(1,0),
+        idx(1,1)
+    ]
+ 
+    return real(sum(diag(ρ)[indices]))
+end
+ 
+#-----------------------------------
+# Extract system  density matrices
+rho_list = [ados_t[1] for ados_t in sol_H.ados];
+ 
+# Time array
+tlist = 0:0.005:10
+ 
+# Compute concurrence + leakage
+C_list_projection_qubit_subspace_1 = Float64[]
+leakage_list_1 = Float64[]
+ 
+for ρ_obj in rho_list
+ 
+    ρ_full = Matrix(ρ_obj.data)   # 9×9 matrix
+ 
+    # projection
+    ρ_qubit = project_to_qubit_subspace(ρ_full, N)
+ 
+    # concurrence
+    push!(C_list_projection_qubit_subspace_1,concurrence_projection_qubit_subspace(ρ_qubit))
+ 
+    # leakage
+    Pq = qubit_population(ρ_full, N)
+    push!(leakage_list_1, 1 - Pq)
+end
+ 
+#-----------------------------------
+# Scaled time
+scaled_time_1 = w_q .* tlist
+ 
+#-----------------------------------
+# Save data
+@save "concurrence_projection_qutrit_00_lambda_0.2_gamma_0.1_run25.jld2" scaled_time_1 C_list_projection_qubit_subspace_1 leakage_list_1
+ 
+#-----------------------------------
+# Plot concurrence
+fig1 = Figure()
+ax1 = Axis(fig1[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "Concurrence",
+    title  = "Projected Concurrence (Qutrit → Qubit)"
+)
+ 
+lines!(ax1, scaled_time_1, C_list_projection_qubit_subspace_1, linewidth=2)
+ 
+fig1
+ 
+#-----------------------------------
+# Plot leakage
+fig2 = Figure()
+ax2 = Axis(fig2[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "Leakage",
+    title  = "Population outside qubit subspace"
+)
+ 
+lines!(ax2, scaled_time_1, leakage_list_1, linewidth=2)
+ 
+fig2
+#--------------------------------------
+#Using logarithmic negativity to calculate entanglement for two 3,5 level transmons
+ 
+#-----------------------------------
+# Logarithmic Negativity (robust)
+function log_negativity(ρ_in, N::Int)
+ 
+    # convert to dense matrix
+    ρ = Matrix(ρ_in)
+ 
+    # enforce Hermiticity
+    ρ = (ρ + ρ') / 2
+ 
+    # normalize
+    trρ = real(tr(ρ))
+    if trρ < 1e-14
+        return 0.0
+    end
+    ρ /= trρ
+ 
+    # reshape to tensor form: (A,B,A,B)
+    ρ_tensor = reshape(ρ, (N, N, N, N))
+ 
+    # partial transpose on subsystem B
+    ρ_PT = permutedims(ρ_tensor, (1,4,3,2))
+ 
+    # reshape back to matrix
+    ρ_PT = reshape(ρ_PT, (N^2, N^2))
+ 
+    # enforce Hermiticity again (numerical safety)
+    ρ_PT = (ρ_PT + ρ_PT') / 2
+ 
+    # eigenvalues
+    eigvals_PT = eigvals(Hermitian(ρ_PT))
+ 
+    # compute negativity
+    neg = sum(abs.(eigvals_PT) .- eigvals_PT) / 2
+ 
+    # logarithmic negativity
+    LN = log2(2*neg + 1)
+ 
+    if !isfinite(LN)
+        return 0.0
+    end
+ 
+    return real(LN)
+end
+ 
+#-----------------------------------
+# Extract system  density matrices
+rho_list = [ados_t[1] for ados_t in sol_H.ados];
+ 
+# Time array
+tlist = 0:0.005:10
+ 
+# Compute logarithmic negativity
+LN_list_1 = Float64[]
+ 
+for ρ_obj in rho_list
+    ρ_full = Matrix(ρ_obj.data)
+    push!(LN_list_1, log_negativity(ρ_full, N))
+end
+ 
+#-----------------------------------
+# Scaled time
+scaled_time_1 = w_q .* tlist
+ 
+#-----------------------------------
+# Save data
+@save "log_negativity_qutrits_00_lambda_0.2_gamma_0.1_run25.jld2" scaled_time_1 LN_list_1
+ 
+#-----------------------------------
+# Plot Logarithmic Negativity
+fig1 = Figure()
+ax1 = Axis(fig1[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "Logarithmic Negativity",
+    title  = "Entanglement Dynamics (Two 3-Level Transmons)"
+)
+ 
+lines!(ax1, scaled_time_1, LN_list_1, linewidth=2)
+ 
+fig1
+ 
+#-----------------------------------
+# Optional: plot raw time instead of scaled
+fig2 = Figure()
+ax2 = Axis(fig2[1,1],
+    xlabel = "t",
+    ylabel = "Logarithmic Negativity",
+    title  = "Entanglement vs Time"
+)
+ 
+lines!(ax2, tlist, LN_list_1, linewidth=2)
+ 
+fig2
+#-------------------------
+
+
+#---------for 2,3,5,level transmons
+#-----------------------------------------Quantum Mutual information
+#--------------------------------
+# Partial trace over subsystem B
+function partial_trace_B(ρ::Matrix{ComplexF64}, N::Int)
+ 
+    ρA = zeros(ComplexF64, N, N)
+ 
+    for i in 1:N
+        for j in 1:N
+            for k in 1:N
+                ρA[i,j] += ρ[(i-1)*N + k, (j-1)*N + k]
+            end
+        end
+    end
+ 
+    return ρA
+end
+ 
+#-----------------------------------
+# Partial trace over subsystem A
+function partial_trace_A(ρ::Matrix{ComplexF64}, N::Int)
+ 
+    ρB = zeros(ComplexF64, N, N)
+ 
+    for i in 1:N
+        for j in 1:N
+            for k in 1:N
+                ρB[i,j] += ρ[(k-1)*N + i, (k-1)*N + j]
+            end
+        end
+    end
+ 
+    return ρB
+end
+ 
+#-----------------------------------
+# Von Neumann entropy
+function von_neumann_entropy(ρ::Matrix{ComplexF64})
+ 
+    # enforce Hermiticity
+    ρ = (  ρ +   ρ') / 2
+ 
+    # normalize
+    trρ = real(tr(ρ))
+    if trρ < 1e-14
+        return 0.0
+    end
+      ρ /= trρ
+ 
+    # eigenvalues
+    eigs = real.(eigvals(Hermitian(ρ)))
+ 
+    # remove tiny negatives
+    eigs = max.(eigs, 0.0)
+ 
+    # entropy
+    S = 0.0
+ 
+    for λ in eigs
+        if λ > 1e-14
+            S -= λ * log2(λ)
+        end
+    end
+ 
+    return real(S)
+end
+ 
+#-----------------------------------
+# Quantum Mutual Information
+function quantum_mutual_information(ρ::Matrix{ComplexF64}, N::Int)
+ 
+    # reduced density matrices
+    ρA = partial_trace_B(ρ, N)
+    ρB = partial_trace_A(ρ, N)
+ 
+    # entropies
+    SA  = von_neumann_entropy(ρA)
+    SB  = von_neumann_entropy(ρB)
+    SAB = von_neumann_entropy(ρ)
+ 
+    # QMI
+    return SA + SB - SAB
+end
+ 
+#-----------------------------------
+ # Extract system  density matrices
+rho_list = [ados_t[1] for ados_t in sol_H.ados];
+ 
+# Time array
+tlist = 0:0.005:10
+ 
+#-----------------------------------
+# Compute QMI
+QMI_list_1 = Float64[]
+ 
+for ρ_obj in rho_list
+ 
+    ρ_full = Matrix(ρ_obj.data)
+ 
+    push!(QMI_list_1,
+        quantum_mutual_information(ρ_full, N)
+    )
+end
+ 
+#-----------------------------------
+# Scaled time
+scaled_time_1 = w_q .* tlist
+ 
+#-----------------------------------
+# Save data
+@save "QMI_qubit_00_lambda_0.2_gamma_0.1_run25.jld2" scaled_time_1 QMI_list_1
+#-----------------------------------
+# Plot QMI
+fig = Figure()
+ 
+ax = Axis(fig[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "Quantum Mutual Information",
+    title  = "QMI Between Two 2-Level Transmons"
+)
+ 
+lines!(ax, scaled_time_1, QMI_list_1,
+    linewidth = 2
+)
+ 
+fig
+ #------------------------------correlation for 3,5 levels
+ #----------------------------------------------------------
+# Correlation matrix
+function correlation_matrix(ρ::Matrix{ComplexF64}, N::Int)
+ 
+    # Hermitian safety
+    ρ = (ρ + ρ') / 2
+ 
+    # normalize
+    ρ /= real(tr(ρ))
+ 
+    # reduced density matrices
+    ρA = partial_trace_B(ρ, N)
+    ρB = partial_trace_A(ρ, N)
+ 
+    # product state
+    ρ_prod = kron(ρA, ρB)
+ 
+    # correlation matrix
+    Δρ = ρ - ρ_prod
+ 
+    return Δρ
+end
+ #----------------------------------------------------------
+# Frobenius norm
+ 
+function frobenius_norm(A)
+ 
+    return real(norm(A))
+end
+#----------------------------------------------------------
+# Trace norm (Norm-1)
+ 
+function trace_norm(A)
+ 
+    svals = svdvals(A)
+ 
+    return real(sum(svals))
+end
+ #----------------------------------------------------------
+#----------------------------------------------------------
+# Storage arrays
+ 
+frobenius_list_1 = Float64[]
+ 
+trace_norm_list_1 = Float64[]
+ 
+#-----------------------------------
+# Extract system  density matrices
+rho_list = [ados_t[1] for ados_t in sol_H.ados];
+ 
+# Time array
+tlist = 0:0.005:10
+ 
+#-----------------------
+# Compute correlations + norms
+ 
+for ρ_obj in rho_list
+ 
+    # full density matrix
+    ρ_full = Matrix(ρ_obj.data)
+ 
+    # correlation matrix
+    Δρ = correlation_matrix(ρ_full, N)
+ 
+    # norms
+    Fnorm = frobenius_norm(Δρ)
+ 
+    Tnorm = trace_norm(Δρ)
+ 
+    push!(frobenius_list_1, Fnorm)
+ 
+    push!(trace_norm_list_1, Tnorm)
+end
+ #----------------------------------------------------------
+# Scaled time
+ 
+scaled_time_1 = w_q .* tlist
+ #----------------------------------------------------------
+# Save data
+ 
+@save "correlation_norms_qubit_00_lambda_0.2_gamma_0.1_run25.jld2" scaled_time_1 frobenius_list_1 trace_norm_list_1
+#----------------------------------------------------------
+# Plot Frobenius norm
+ 
+fig1 = Figure()
+ 
+ax1 = Axis(fig1[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "||Δρ||_F",
+    title  = "Frobenius Norm of Correlation Matrix"
+)
+ 
+lines!(
+    ax1,
+    scaled_time_1,
+    frobenius_list_1,
+    linewidth = 2
+)
+ 
+fig1
+ #----------------------------------------------------------
+# Plot Trace norm
+ 
+fig2 = Figure()
+ 
+ax2 = Axis(fig2[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "||Δρ||₁",
+    title  = "Trace Norm of Correlation Matrix"
+)
+ 
+lines!(
+    ax2,
+    scaled_time_1,
+    trace_norm_list_1,
+    linewidth = 2
+)
+ 
+fig2
+ #----------------------------------------------------------
+#--------------------------------------------------------------------------------------------------------------------
+#for 3,5 level transmons, Time evolution of quantum coherence between two transmons
+#----------------------------------------------------------
+# Qutrit annihilation operator
+ 
+a = zeros(ComplexF64, N, N)
+ 
+for n in 2:N
+    a[n-1, n] = sqrt(n-1)
+end
+ 
+adag = a'
+ 
+# Identity
+ 
+I_N = Matrix{ComplexF64}(I, N, N)
+ 
+#----------------------------------------------------------
+# Two-transmon operators
+ 
+a1dag = kron(adag, I_N)
+ 
+a2 = kron(I_N, a)
+ 
+# Coherence operator:
+#
+# a₁† a₂
+#
+ 
+O = a1dag * a2
+ 
+#----------------------------------------------------------
+# Extract HEOM density matrices
+ 
+rho_list = [ados_t[1] for ados_t in sol_H.ados]
+ 
+# Time array
+ 
+tlist =0:0.005:10
+ 
+#----------------------------------------------------------
+# Compute coherence:  <a₁† a₂>
+ 
+coherence_list = ComplexF64[]
+ 
+for ρ_obj in rho_list
+ 
+    ρ = Matrix(ρ_obj.data)
+ 
+    # Hermitian safety
+    ρ = (ρ + ρ') / 2
+ 
+    # normalize
+    ρ /= real(tr(ρ))
+ 
+    # expectation value
+    val = tr(ρ * O)
+ 
+    push!(coherence_list, val)
+end
+ 
+#----------------------------------------------------------
+# Real and imaginary parts
+ 
+coherence_real_1 = real.(coherence_list)
+ 
+coherence_imag_1 = imag.(coherence_list)
+ 
+#----------------------------------------------------------
+# Time derivative
+#
+# d/dt <a₁† a₂>
+#
+#----------------------------------------------------------
+ 
+dcoherence_dt_1 =
+    diff(coherence_real_1) ./ diff(tlist)
+ 
+# Time points for derivative
+ 
+t_mid = tlist[1:end-1]
+ 
+#----------------------------------------------------------
+# Scaled time
+ 
+scaled_time_1 = w_q .* tlist
+ 
+scaled_time_mid_1 = w_q .* t_mid
+ 
+#----------------------------------------------------------
+# Save data
+ 
+@save "time_evolution_coherence_qutrit_00_lambda_0.2_gamma_0.1_run25.jld2"  scaled_time_1    coherence_real_1    coherence_imag_1    scaled_time_mid_1   dcoherence_dt_1
+ 
+#----------------------------------------------------------
+# Plot coherence
+ 
+fig1 = Figure()
+ 
+ax1 = Axis(
+    fig1[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "⟨a₁† a₂⟩",
+    title  = "Qutrit Transmon Coherence"
+)
+ 
+lines!(
+    ax1,
+    scaled_time_1,
+    coherence_real_1,
+    linewidth = 2,
+    label = "Real"
+)
+ 
+lines!(
+    ax1,
+    scaled_time_1,
+    coherence_imag_1,
+    linewidth = 2,
+    linestyle = :dash,
+    label = "Imag"
+)
+ 
+axislegend(ax1)
+ 
+fig1
+ 
+#----------------------------------------------------------
+# Plot derivative
+ 
+fig2 = Figure()
+ 
+ax2 = Axis(
+    fig2[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "d/dt ⟨a₁† a₂⟩",
+    title  = "Time Evolution of Qutrit Coherence"
+)
+ 
+lines!(
+    ax2,
+    scaled_time_mid_1,
+    dcoherence_dt_1,
+    linewidth = 2
+)
+ 
+fig2
+#-------------------------------------------------------
+#covariance for 3,5 level transmons
+#----------------------------------------------------------
+#----------------------------------------------------------
+# Annihilation operator
+a = zeros(ComplexF64, N, N)
+for n in 2:N
+    a[n-1, n] = sqrt(n-1)
+end
+adag = a'
+# Number operator
+n_op = adag * a
+# Identity
+I_N = Matrix{ComplexF64}(I, N, N)
+#----------------------------------------------------------
+# Generalized sigma_z operator
+#
+# σz = I - 2n
+#
+σz = I_N - 2 * n_op
+#----------------------------------------------------------
+# Two-transmon operators
+σz1 = kron(σz, I_N)
+σz2 = kron(I_N, σz)
+σz1σz2 = σz1 * σz2
+#----------------------------------------------------------
+# Extract HEOM density matrices
+rho_list = [ados_t[1] for ados_t in sol_H.ados]
+# Time array
+tlist =0:0.005:10
+#----------------------------------------------------------
+# Storage arrays
+Czz_list_1 = Float64[]
+z1_list_1 = Float64[]
+z2_list_1 = Float64[]
+z1z2_list_1 = Float64[]
+#----------------------------------------------------------
+# Compute connected zz-correlation
+for ρ_obj in rho_list
+    ρ = Matrix(ρ_obj.data)
+    # Hermitian safety
+    ρ = (ρ + ρ') / 2
+    # normalize
+    ρ /= real(tr(ρ))
+    # Expectation values
+    exp_z1 =
+        real(tr(ρ * σz1))
+    exp_z2 =
+        real(tr(ρ * σz2))
+    exp_z1z2 =
+        real(tr(ρ * σz1σz2))
+    # Connected zz-correlation
+    Czz =
+        exp_z1z2 - exp_z1 * exp_z2
+    # Store
+    push!(z1_list_1, exp_z1)
+    push!(z2_list_1, exp_z2)
+    push!(z1z2_list_1, exp_z1z2)
+    push!(Czz_list_1, Czz)
+end
+#----------------------------------------------------------
+# Scaled time
+scaled_time_1 = w_q .* tlist
+#----------------------------------------------------------
+# Save data
+@save "generalized_zz_correlations_qutrit_00_lambda_0.2_gamma_0.1_run25.jld2"  scaled_time_1  Czz_list_1  z1_list_1  z2_list_1  z1z2_list_1
+#----------------------------------------------------------
+# Plot connected zz-correlation
+fig = Figure()
+ax = Axis(
+    fig[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "Czz",
+    title  = "Correlated Noise for Qutrits"
+)
+lines!(
+    ax,
+    scaled_time_1,
+    Czz_list_1,
+    linewidth = 2
+)
+fig
+ #------------------------------------------------------------------solve steady state of ADO
+ 
+steady_H = steadystate(M_HEOM)
+ 
+# Extract system density matrix
+rho_ss_1 =  steady_H.data #(depends on package #version)
+#calculating expectation values
+ X_expect_1 = real(sol_H.expect[1, :])
+X_steady_state_1 = expect( X, steady_H)
+ 
+num_expect_1 = real(sol_H.expect[2, :])
+num_steady_state_1 = expect( num, steady_H)
+# Save to file
+@save "steady_state_qutrit_00_lambda_0.2_gamma_0.1_run25.jld2" rho_ss_1 X_expect_1 X_steady_state_1 num_expect_1 num_steady_state_1
+#plotting expectation
+ fig = Figure()
+ax1 = Axis(fig[1, 1], xlabel = L"t", title = "Expectation" )
+lines!(ax1, t_list,  X_expect_1, label = L"\langle \  X  \rangle", linestyle = :solid)
+lines!(ax1, t_list, ones(length(t_list)).*X_steady_state_1, label = L"\langle X \rangle ~~(\textrm{steady})", linestyle = :dash)
+axislegend(ax1, position = :rt)
+ 
+ax2 = Axis(fig[2, 1], xlabel = L"t")
+lines!(ax2, t_list, num_expect_1, label = L"\langle \   a_1'*a_1 + a_2' *a_2 \rangle", linestyle = :solid)
+lines!(ax2, t_list, ones(length(t_list)) .* num_steady_state_1, label = L"\langle a_1'*a_1 + a_2' *a_2 \rangle ~~(\textrm{steady})", linestyle = :dash)
+axislegend(ax2, position = :rt)
+fig
+#-----------------------------------------------------------------
+#powerspectrum
+ω_list = 1:0.01:3
+psd_H = PowerSpectrum(M_HEOM, steady_H, num, ω_list)
+ 
+ 
+# plot
+fig = Figure()
+ax = Axis(fig[1, 1], xlabel = L"\omega")
+lines!(ax, ω_list, psd_H)
+ 
+fig
+#------------------------------------------
+
+#--------------------for two level transmons……time evolution of density matrix elements……
+
+ 
+file = jldopen("heom_density_data_qubit_01_lambda_0.2_gamma_0.1_run5.jld2", "w"; compress=true)
+ 
+file["t_list"] = collect(t_list)
+ 
+n_steps = length(sol_H.ados)
+dim = size(sol_H.ados[1][1], 1)
+ 
+populations = zeros(Float64, dim, n_steps)
+ 
+for i in 1:n_steps
+    ρ_t = sol_H.ados[i][1]
+ 
+    file["rho_$i"] = ρ_t
+    populations[:, i] = real.(diag(ρ_t))
+end
+ 
+file["populations"] = populations
+ 
+close(file)
+ 
+#checking stability….
+ρ = sol_H.ados[end][1]
+print(real(tr(ρ)))
+# -------------------------------
+# Load data
+# -------------------------------
+@load "heom_density_data_qubit_01_lambda_0.2_gamma_0.1_run5.jld2" populations t_list
+# -------------------------------
+# Plot
+# -------------------------------
+fig = Figure()
+ax = Axis(fig[1, 1],
+    xlabel = "Time",
+    ylabel = "Population",
+    title = "Time Evolution of Populations"
+)
+ 
+dim = size(populations, 1)
+ 
+# Plot each level population
+labels = ["|00⟩", "|01⟩", "|10⟩", "|11⟩"]
+ 
+for i in 1:dim
+    lines!(ax, t_list, populations[i, :], label = labels[i])
+end
+axislegend(ax, position = :rt)
+ 
+fig
+# -------------------------------
+# Load file
+# -------------------------------
+file = jldopen("heom_density_data_qubit_01_lambda_0.2_gamma_0.1_run5.jld2", "r")
+ 
+t_list = file["t_list"]
+n_steps = length(t_list)
+ 
+# Choose coherence indices (example: |00⟩⟨11|)
+i, j = 1, 2
+ 
+# Preallocate
+coh_real = zeros(n_steps)
+coh_imag = zeros(n_steps)
+coh_abs  = zeros(n_steps)
+ 
+# -------------------------------
+# Extract coherences
+# -------------------------------
+for k in 1:n_steps
+    ρ = file["rho_$k"]
+ 
+    coh = ρ[i, j]
+ 
+    coh_real[k] = real(coh)
+    coh_imag[k] = imag(coh)
+    coh_abs[k]  = abs(coh)
+end
+# -------------------------------
+# Plot
+# -------------------------------
+fig = Figure()
+ax = Axis(fig[1, 1],
+    xlabel = "Time",
+    ylabel = "Coherence",
+    title = "Coherence |$(i)⟩⟨$(j)|"
+)
+ 
+lines!(ax, t_list, coh_real, label = "Real", linestyle = :solid)
+lines!(ax, t_list, coh_imag, label = "Imag", linestyle = :dash)
+lines!(ax, t_list, coh_abs,  label = "|ρᵢⱼ|", linestyle = :dot)
+ 
+axislegend(ax, position = :rt)
+ 
+fig
+ 
+pairs = [(1,2), (1,3),(1,4),(2,3),(2,4),(3,4)]
+ 
+fig = Figure()
+ax = Axis(fig[1, 1], xlabel="Time", ylabel="|ρᵢⱼ|", title = "Time Evolution of Off- Diagonal elements")
+ 
+for (i,j) in pairs
+    coh = [abs(file["rho_$k"][i,j]) for k in 1:n_steps]
+    lines!(ax, t_list, coh, label="|$i⟩⟨$j|")
+end
+ 
+axislegend(ax)
+fig
+ 
+close(file)
+#-----------------------------------Concurrence
+# Pauli Y matrix
+const σy = [0 -im;
+            im  0]
+ 
+# Concurrence for a 2-qubit (4x4) density matrix
+function concurrence(ρ::Matrix{ComplexF64})
+    # Validate size
+    @assert size(ρ) == (4,4) "Density matrix must be 4x4"
+   
+    ρ = Matrix(ρ) # ensures dense matrix always
+    # σ_y ⊗ σ_y
+    Y = kron(σy, σy)
+ 
+    # Spin-flipped state
+    ρ_tilde = Y * conj(ρ) * Y
+ 
+    # R matrix
+    R = ρ * ρ_tilde
+ 
+    # Eigenvalues (real parts only for safety)
+    eigvals_R = eigvals(R)
+    eigvals_real = real.(eigvals_R)
+ 
+    # Sort descending
+    eigen_lambda = sort(eigvals_real, rev=true)
+ 
+    # Numerical safety: avoid negative sqrt due to precision
+    eigen_lambda = max.(eigen_lambda, 0.0)
+ 
+    # Concurrence formula
+    C = max(0.0,
+        sqrt(eigen_lambda[1]) - sqrt(eigen_lambda[2]) - sqrt(eigen_lambda[3]) - sqrt(eigen_lambda[4])
+    )
+ 
+    return real(C)
+end
+ 
+# Extract system  density matrices
+rho_list = [ados_t[1] for ados_t in sol_H.ados];
+ 
+# Time array
+tlist =0:0.01:10
+ 
+# Compute concurrence
+C_list_1 = [concurrence(Matrix(ρ.data)) for ρ in rho_list]
+# Scaled time
+scaled_time_1 = w_q .* tlist
+ 
+#--------------------------------
+ @save  "concurrence_data_qubit_01_lambda_0.2_gamma_0.1_run5.jld2" scaled_time_1 C_list_1
+ 
+fig = Figure()
+ax = Axis(fig[1, 1],
+    xlabel="ω₀ t",
+    ylabel="Concurrence",
+    title="Concurrence vs Time"
+)
+ 
+lines!(ax, scaled_time_1, C_list_1, linewidth=2)
+ 
+fig
+#-----------------------------------
+
+
+ #----------------------------------------------------------
+#Time evolution of quantum coherence between two 2 level transmons 
+# Pauli ladder operators
+ 
+σp = ComplexF64[
+    0 1;
+    0 0
+]
+ 
+σm = ComplexF64[
+    0 0;
+    1 0
+]
+ 
+# Identity
+I2 = Matrix{ComplexF64}(I, 2, 2)
+ 
+#----------------------------------------------------------
+# Two-transmon operators
+ 
+σp1 = kron(σp, I2)
+ 
+σm2 = kron(I2, σm)
+ 
+# Combined operator:
+# σ₊^(1) σ₋^(2)
+ 
+O = σp1 * σm2
+ 
+#----------------------------------------------------------
+# Extract density matrices from HEOM
+ 
+rho_list = [ados_t[1] for ados_t in sol_H.ados]
+ 
+# Time array
+ 
+tlist = 0:0.01:10
+ 
+#----------------------------------------------------------
+# Compute coherence:
+coherence_list = ComplexF64[]
+ 
+for ρ_obj in rho_list
+ 
+    ρ = Matrix(ρ_obj.data)
+ 
+    # Hermitian safety
+    ρ = (ρ + ρ') / 2
+ 
+    # normalize
+    ρ /= real(tr(ρ))
+ 
+    # expectation value
+    val = tr(ρ * O)
+ 
+    push!(coherence_list, val)
+end
+#----------------------------------------------------------
+# Real and imaginary parts
+ 
+coherence_real_1 = real.(coherence_list)
+ 
+coherence_imag_1 = imag.(coherence_list)
+#----------------------------------------------------------
+# Time derivative
+#
+# d/dt <σ₊^(1) σ₋^(2)>
+dcoherence_dt_1 =
+    diff(coherence_real_1) ./ diff(tlist)
+ 
+# time points for derivative
+ 
+t_mid = tlist[1:end-1]
+#----------------------------------------------------------
+# Scaled time
+ scaled_time_1 = tlist
+ 
+scaled_time_mid_1 = t_mid
+ #----------------------------------------------------------
+# Save data
+@save "transmon_coherence_qubit_01_lambda_0.2_gamma_0.1_run5.jld2" scaled_time_1 coherence_real_1 coherence_imag_1  scaled_time_mid_1 dcoherence_dt_1
+#----------------------------------------------------------
+# Plot coherence
+ 
+fig1 = Figure()
+ 
+ax1 = Axis(
+    fig1[1,1],
+    xlabel = "t",
+    ylabel = "⟨σ₊¹ σ₋²⟩",
+    title  = "Time evolution of Quantum Coherence between two Transmons"
+)
+ 
+lines!(
+    ax1,
+    scaled_time_1,
+    coherence_real_1,
+    linewidth = 2,
+    label = "Real"
+)
+ 
+lines!(
+    ax1,
+    scaled_time_1,
+    coherence_imag_1,
+    linewidth = 2,
+    linestyle = :dash,
+    label = "Imag"
+)
+ 
+axislegend(ax1)
+ 
+fig1
+ #----------------------------------------------------------
+# Plot derivative
+ 
+fig2 = Figure()
+ 
+ax2 = Axis(
+    fig2[1,1],
+    xlabel = "t",
+    ylabel = "d/dt ⟨σ₊¹ σ₋²⟩",
+    title  = "Time Derivative of Two-Transmon Coherence"
+)
+ 
+lines!(
+    ax2,
+    scaled_time_mid_1,
+    dcoherence_dt_1,
+    linewidth = 2
+)
+ 
+fig2
+#-------------------------------------------------------------------------------------------------------
+#covariance for two 2 level transmons
+#----------------------------------------------------------
+# Pauli Z operator
+ σz = ComplexF64[
+     1  0;
+     0 -1
+]
+ 
+# Identity
+ 
+I2 = Matrix{ComplexF64}(I, 2, 2)
+ 
+#----------------------------------------------------------
+# Two-transmon operators
+ 
+σz1 = kron(σz, I2)
+ 
+σz2 = kron(I2, σz)
+ 
+# Product operator
+ 
+σz1σz2 = σz1 * σz2
+ 
+#----------------------------------------------------------
+# Extract density matrices from HEOM
+ 
+rho_list = [ados_t[1] for ados_t in sol_H.ados]
+ 
+# Time array
+ 
+tlist = 0:0.01:10
+ 
+#----------------------------------------------------------
+# Storage arrays
+ 
+zz_corr_list_1 = Float64[]
+ 
+z1_list_1 = Float64[]
+ 
+z2_list_1 = Float64[]
+ 
+zz_list_1 = Float64[]
+ 
+#----------------------------------------------------------
+# Compute connected zz-correlation
+for ρ_obj in rho_list
+ 
+    ρ = Matrix(ρ_obj.data)
+ 
+    # Hermitian safety
+    ρ = (ρ + ρ') / 2
+ 
+    # normalize
+    ρ /= real(tr(ρ))
+ 
+    # Expectation values
+ 
+    exp_z1 =
+        real(tr(ρ * σz1))
+ 
+    exp_z2 =
+        real(tr(ρ * σz2))
+ 
+    exp_z1z2 =
+        real(tr(ρ * σz1σz2))
+ 
+    # Connected correlation
+ 
+    Czz =
+        exp_z1z2 - exp_z1 * exp_z2
+ 
+    # Store
+ 
+    push!(z1_list_1, exp_z1)
+ 
+    push!(z2_list_1, exp_z2)
+ 
+    push!(zz_list_1, exp_z1z2)
+ 
+    push!(zz_corr_list_1, Czz)
+end
+#----------------------------------------------------------
+# Scaled time
+ 
+scaled_time_1 = w_q .* tlist
+#----------------------------------------------------------
+# Save data
+ @save "zz_correlation_qubit_01_lambda_0.2_gamma_0.1_run5.jld2" scaled_time_1 zz_corr_list_1 z1_list_1 z2_list_1 zz_list_1
+ #----------------------------------------------------------
+# Plot connected zz-correlation
+ 
+fig = Figure()
+ 
+ax = Axis(
+    fig[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "Czz",
+    title  = "Correlated Noise"
+)
+ 
+lines!(
+    ax,
+    scaled_time_1,
+    zz_corr_list_1,
+    linewidth = 2
+)
+ 
+fig
+
+
+ 
+ #---------------------------------------for combined plots
+#---N= 3 projected concurrence
+file1 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\concurrence_projection_qutrit_psiminus_lambda_0.2_gamma_0.1_run41.jld2","r")
+scaled_time_1 = file1["scaled_time_1"]
+C_list_projection_qubit_subspace_1 = file1["C_list_projection_qubit_subspace_1"]
+leakage_list_1 = file1["leakage_list_1"]
+
+file2 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\concurrence_projection_qutrit_psiminus_lambda_0.2_gamma_0.2_run42.jld2","r")
+scaled_time_2 = file2["scaled_time_2"]
+ C_list_projection_qubit_subspace_2 = file2["C_list_projection_qubit_subspace_2"]
+leakage_list_2 = file2["leakage_list_2"]
+
+
+file3 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\concurrence_projection_qutrit_psiminus_lambda_0.2_gamma_0.3_run43.jld2","r")
+scaled_time_3 = file3["scaled_time_3"]
+ C_list_projection_qubit_subspace_3 = file3["C_list_projection_qubit_subspace_3"]
+leakage_list_3 = file3["leakage_list_3"]
+
+file4 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\concurrence_projection_qutrit_psiminus_lambda_0.2_gamma_0.4_run44.jld2","r")
+scaled_time_4 = file4["scaled_time_4"]
+ C_list_projection_qubit_subspace_4 = file4["C_list_projection_qubit_subspace_4"]
+leakage_list_4 = file4["leakage_list_4"]
+
+ fig1 = Figure()
+ ax1 = Axis(fig1[1,1],
+ xlabel = "ω₀t",
+ ylabel = "Projected Concurrence",
+ title = "Projected Concurrence Vs Time for λ = 0.2 ")
+ #add multiple lines
+ lines!(ax1,scaled_time_1,  C_list_projection_qubit_subspace_1,color = :red,linewidth = 2,linestyle = :dash,label = "Γ= λ/2")
+ lines!(ax1,scaled_time_2,  C_list_projection_qubit_subspace_2,color = :blue,linewidth = 2,linestyle = :dot,label = " Γ= λ")
+ lines!(ax1,scaled_time_3, C_list_projection_qubit_subspace_3,color = :cyan,linewidth = 2,linestyle = :dash,label = "Γ= 3λ/2")
+ lines!(ax1,scaled_time_4, C_list_projection_qubit_subspace_4,color = :magenta,linewidth = 2,linestyle = :dot,label = "Γ= 22λ")
+ axislegend(ax1)
+ fig1
+
+ fig = Figure()
+ ax = Axis(fig[1,1],
+ xlabel = "ω₀t",
+ ylabel = "Leakage",
+ title = "Leakage Vs Time for 3 level  ")
+ #add multiple lines
+ lines!(ax,scaled_time_1,  leakage_list_1 ,color = :red,linewidth = 2,linestyle = :dot,label = "Γ= λ/2")
+ lines!(ax,scaled_time_2,  leakage_list_2,color = :blue,linewidth = 2,linestyle = :dot,label = " Γ= λ")
+ lines!(ax,scaled_time_3,leakage_list_3,color = :cyan,linewidth = 2,linestyle = :dot,label = "Γ= 3λ/2")
+ lines!(ax,scaled_time_4,leakage_list_4,color = :magenta,linewidth = 2,linestyle = :dot,label = "Γ= 2λ")
+ axislegend(ax,position = (1,1))
+ fig
+
+
+ #close files
+ close(file1)
+ close(file2)
+ close(file3)
+ close(file4)
+
+#log negativity
+
+file1 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\log_negativity_qudits_psiminus_lambda_0.2_gamma_0.1_run57.jld2","r")
+scaled_time_1 = file1["scaled_time_1"]
+LN_list_1 = file1["LN_list_1"]
+
+file2 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\log_negativity_qudits_psiminus_lambda_0.2_gamma_0.2_run58.jld2","r")
+scaled_time_2 = file2["scaled_time_2"]
+LN_list_2 = file2["LN_list_2"]
+
+file3 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\log_negativity_qudits_psiminus_lambda_0.2_gamma_0.3_run59.jld2","r")
+scaled_time_3 = file3["scaled_time_3"]
+LN_list_3 = file3["LN_list_3"]
+
+file4 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\log_negativity_qudits_psiminus_lambda_0.2_gamma_0.4_run60.jld2","r")
+scaled_time_4 = file4["scaled_time_4"]
+LN_list_4 = file4["LN_list_4"]
+
+ fig = Figure()
+ ax = Axis(fig[1,1],
+ xlabel = "ω₀t",
+ ylabel = "Logarithmic Negativity",
+ title = "Entanglement Dynamics for λ = 0.2 ")
+ #add multiple lines
+ lines!(ax,scaled_time_1,LN_list_1,color = :red,linewidth = 2,linestyle = :dash,label = "Γ= λ/2")
+ lines!(ax,scaled_time_2, LN_list_2,color = :blue,linewidth = 2,linestyle = :dot,label = " Γ= λ")
+ lines!(ax,scaled_time_3,LN_list_3,color = :cyan,linewidth = 2,linestyle = :dash,label = "Γ= 3/2*λ")
+ lines!(ax,scaled_time_4, LN_list_4,color = :magenta,linewidth = 2,linestyle = :dot,label = "Γ= 2*λ")
+ axislegend(ax)
+ fig
+ #close files
+ close(file1)
+ close(file2)
+ close(file3)
+ close(file4)
+
+ #----QMI
+
+file1 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\QMI_qudits_psiminus_lambda_0.2_gamma_0.1_run57.jld2","r")
+scaled_time_1 = file1["scaled_time_1"]
+QMI_list_1 = file1["QMI_list_1"]
+
+file2 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\QMI_qudits_psiminus_lambda_0.2_gamma_0.2_run58.jld2","r")
+scaled_time_2 = file2["scaled_time_2"]
+QMI_list_2 = file2["QMI_list_2"]
+
+file3 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\QMI_qudits_psiminus_lambda_0.2_gamma_0.3_run59.jld2","r")
+scaled_time_3 = file3["scaled_time_3"]
+QMI_list_3 = file3["QMI_list_3"]
+
+file4 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\QMI_qudits_psiminus_lambda_0.2_gamma_0.4_run60.jld2","r")
+scaled_time_4 = file4["scaled_time_4"]
+QMI_list_4 = file4["QMI_list_4"]
+
+
+ fig = Figure()
+ ax = Axis(fig[1,1],
+ xlabel = "ω₀t",
+ ylabel = "Quantum Mutual Information",
+ title = " QMI Between Two 5-Level Transmons for λ = 0.2 ")
+ #add multiple lines
+ lines!(ax,scaled_time_1, QMI_list_1,color = :red,linestyle = :dash,label = "Γ= λ/2")
+ lines!(ax,scaled_time_2, QMI_list_2,color = :blue,linewidth = 2,linestyle = :dot,label = " Γ= λ")
+ lines!(ax,scaled_time_3, QMI_list_3,color = :cyan,linewidth = 2,linestyle = :dash,label = "Γ= 3/2*λ")
+ lines!(ax,scaled_time_4, QMI_list_4,color = :magenta,linewidth = 2,linestyle = :dot,label = "Γ= 2*λ")
+ axislegend(ax)
+ fig
+ #close files
+ close(file1)
+ close(file2)
+ close(file3)
+ close(file4)
+
+
+
+ #----Correlation
+
+file1 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\correlation_norms_qudits_psiminus_lambda_0.2_gamma_0.1_run57.jld2","r")
+scaled_time_1 = file1["scaled_time_1"]
+frobenius_list_1 = file1["frobenius_list_1"]
+trace_norm_list_1 = file1["trace_norm_list_1"]
+
+file2 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\correlation_norms_qudits_psiminus_lambda_0.2_gamma_0.2_run58.jld2","r")
+scaled_time_2 = file2["scaled_time_2"]
+frobenius_list_2 = file2["frobenius_list_2"]
+trace_norm_list_2 = file2["trace_norm_list_2"]
+
+
+file3 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\correlation_norms_qudits_psiminus_lambda_0.2_gamma_0.3_run59.jld2","r")
+scaled_time_3 = file3["scaled_time_3"]
+frobenius_list_3 = file3["frobenius_list_3"]
+trace_norm_list_3 = file3["trace_norm_list_3"]
+
+
+file4 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\correlation_norms_qudits_psiminus_lambda_0.2_gamma_0.4_run60.jld2","r")
+scaled_time_4 = file4["scaled_time_4"]
+frobenius_list_4 = file4["frobenius_list_4"]
+trace_norm_list_4 = file4["trace_norm_list_4"]
+
+
+ fig1 = Figure()
+ ax1 = Axis(fig1[1,1],
+ xlabel = "ω₀t",
+ ylabel = "||Δρ||_F",
+ title = " Frobenius Norm of Correlation Matrix between Two 5-Level Transmons for λ = 0.2 ")
+ #add multiple lines
+ lines!(ax1,scaled_time_1, frobenius_list_1,color = :red,linestyle = :dash,label = "Γ= λ/2")
+ lines!(ax1,scaled_time_2, frobenius_list_2,color = :blue,linewidth = 2,linestyle = :dot,label = " Γ= λ")
+ lines!(ax1,scaled_time_3, frobenius_list_3,color = :cyan,linewidth = 2,linestyle = :dash,label = "Γ= 3/2*λ")
+ lines!(ax1,scaled_time_4, frobenius_list_4,color = :magenta,linewidth = 2,linestyle = :dot,label = "Γ= 2*λ")
+ axislegend(ax1)
+ fig1
+ 
+ fig2 = Figure()
+ ax2 = Axis(fig2[1,1],
+ xlabel = "ω₀t",
+ ylabel = "||Δρ||₁",
+ title = " Trace Norm of Correlation Matrix between Two 5-Level Transmons for λ = 0.2 ")
+ #add multiple lines
+ lines!(ax2,scaled_time_1, trace_norm_list_1,color = :red,linestyle = :dash,label = "Γ= λ/2")
+ lines!(ax2,scaled_time_2, trace_norm_list_2,color = :blue,linewidth = 2,linestyle = :dot,label = " Γ= λ")
+ lines!(ax2,scaled_time_3, trace_norm_list_3,color = :cyan,linewidth = 2,linestyle = :dash,label = "Γ= 3/2*λ")
+ lines!(ax2,scaled_time_4, trace_norm_list_4,color = :magenta,linewidth = 2,linestyle = :dot,label = "Γ= 2*λ")
+ axislegend(ax2)
+ fig2
+ 
+ #close files
+ close(file1)
+ close(file2)
+ close(file3)
+ close(file4)
+
+
+
+ #----Time evolution of coherence
+
+file1 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\transmon_coherence_qubit_00_lambda_0.2_gamma_0.1_run1.jld2","r")
+scaled_time_1 = file1["scaled_time_1"]
+scaled_time_mid_1 = file1["scaled_time_mid_1"]
+dcoherence_dt_1 = file1["dcoherence_dt_1"]
+ coherence_real_1 = file1["coherence_real_1"]
+file2 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\transmon_coherence_qubit_00_lambda_0.2_gamma_0.2_run2.jld2","r")
+scaled_time_2 = file2["scaled_time_2"]
+scaled_time_mid_2 = file2["scaled_time_mid_2"]
+dcoherence_dt_2 = file2["dcoherence_dt_2"]
+ coherence_real_2 = file2["coherence_real_2"]
+
+file3 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\transmon_coherence_qubit_00_lambda_0.2_gamma_0.3_run3.jld2","r")
+scaled_time_3 = file3["scaled_time_3"]
+scaled_time_mid_3 = file3["scaled_time_mid_3"]
+dcoherence_dt_3 = file3["dcoherence_dt_3"]
+ coherence_real_3 = file3["coherence_real_3"]
+
+file4 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\transmon_coherence_qubit_00_lambda_0.2_gamma_0.4_run4.jld2","r")
+scaled_time_4 = file4["scaled_time_4"]
+
+scaled_time_mid_4 = file4["scaled_time_mid_4"]
+dcoherence_dt_4 = file4["dcoherence_dt_4"]
+ coherence_real_4 = file4["coherence_real_4"]
+
+#--------------------------------------------------------
+ fig = Figure() 
+ax = Axis(
+    fig[1,1],
+    xlabel = "t",
+    ylabel = "⟨σ₊¹ σ₋²⟩",
+    title  = " Quantum Coherence between two 2 level Transmons ")
+ #add multiple lines
+ lines!(ax,scaled_time_1,  coherence_real_1,color = :red,linestyle = :solid,label = "Γ= λ/2")
+ lines!(ax,scaled_time_2,  coherence_real_2,color = :blue,linewidth = 2,linestyle = :solid,label = " Γ= λ")
+ lines!(ax,scaled_time_3,  coherence_real_3,color = :cyan,linewidth = 2,linestyle = :solid,label = "Γ= 3λ/2")
+ lines!(ax,scaled_time_4, coherence_real_4 ,color = :magenta,linewidth = 2,linestyle = :solid,label = "Γ= 2λ")
+ axislegend(ax,position = (1,1))
+ fig
+  #-------------------------------------------------
+
+# Plot derivative
+ 
+fig = Figure()
+ 
+ax = Axis(
+    fig[1,1],
+    xlabel = "ω₀t",
+    ylabel = "d/dt ⟨σ₊¹ σ₋²⟩",
+    title  = "Time Evolution of Two 2 level Transmon Coherence ")
+ #add multiple lines
+ lines!(ax, scaled_time_mid_1,
+    dcoherence_dt_1,color = :red,linestyle = :dash,label = "Γ= λ/2")
+ lines!(ax, scaled_time_mid_2,
+    dcoherence_dt_2,color = :blue,linewidth = 2,linestyle = :dash,label = " Γ= λ")
+ lines!(ax, scaled_time_mid_3,
+    dcoherence_dt_3,color = :cyan,linewidth = 2,linestyle = :dash,label = "Γ= 3λ/2")
+ lines!(ax, scaled_time_mid_4,
+    dcoherence_dt_4,color = :magenta,linewidth = 2,linestyle = :dash,label = "Γ= 2λ")
+ axislegend(ax, position = :rb)
+ fig
+ 
+ #close files
+ close(file1)
+ close(file2)
+ close(file3)
+ close(file4)
+ 
+ #----correlated noise
+
+file1 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\zz_correlation_qubit_01_lambda_0.2_gamma_0.1_run5.jld2","r")
+scaled_time_1 = file1["scaled_time_1"]
+zz_corr_list_1 = file1["zz_corr_list_1"]
+
+file2 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\zz_correlation_qubit_01_lambda_0.2_gamma_0.2_run6.jld2","r")
+scaled_time_2 = file2["scaled_time_2"]
+zz_corr_list_2  = file2["zz_corr_list_2"]
+
+file3 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\zz_correlation_qubit_01_lambda_0.2_gamma_0.3_run7.jld2","r")
+scaled_time_3 = file3["scaled_time_3"]
+zz_corr_list_3  = file3["zz_corr_list_3"]
+
+file4 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\zz_correlation_qubit_01_lambda_0.2_gamma_0.4_run8.jld2","r")
+scaled_time_4 = file4["scaled_time_4"]
+zz_corr_list_4  = file4["zz_corr_list_4"]
+
+
+fig = Figure()
+ax = Axis(
+    fig[1,1],
+    xlabel = "ω₀ t",
+    ylabel = "Correlated Noise",
+    title  = "Correlated Noise for Two 2 level  ")
+ #add multiple lines
+ lines!(ax,scaled_time_1,zz_corr_list_1,color = :red,linewidth = 2,linestyle = :solid,label = "Γ= λ/2")
+ lines!(ax,scaled_time_2,zz_corr_list_2,color = :blue,linewidth = 2,linestyle = :solid,label = " Γ= λ")
+ lines!(ax,scaled_time_3, zz_corr_list_3,color = :cyan,linewidth = 2,linestyle = :solid,label = "Γ= 3λ/2")
+ lines!(ax,scaled_time_4, zz_corr_list_4,color = :magenta,linewidth = 2,linestyle = :solid,label = "Γ= 2λ")
+ axislegend(ax, position = (1,1))
+ fig
+ #close files
+ close(file1)
+ close(file2)
+ close(file3)
+ close(file4)
+
+#---------------------N= 2
+#QMI & frobenius norm
+file1 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\QMI_qubit_psiminus_lambda_0.2_gamma_0.1_run17.jld2","r")
+scaled_time_1 = file1["scaled_time_1"]
+QMI_list_1 = file1["QMI_list_1"]
+
+file2 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\QMI_qubit_psiminus_lambda_0.2_gamma_0.2_run18.jld2","r")
+scaled_time_2 = file2["scaled_time_2"]
+QMI_list_2  = file2["QMI_list_2"]
+
+file3 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\QMI_qubit_psiminus_lambda_0.2_gamma_0.3_run19.jld2","r")
+scaled_time_3 = file3["scaled_time_3"]
+QMI_list_3  = file3["QMI_list_3"]
+
+file4 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\QMI_qubit_psiminus_lambda_0.2_gamma_0.4_run20.jld2","r")
+scaled_time_4 = file4["scaled_time_4"]
+QMI_list_4  = file4["QMI_list_4"]
+
+file5 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\correlation_norms_qubit_psiminus_lambda_0.2_gamma_0.1_run17.jld2","r")
+scaled_time_1 = file5["scaled_time_1"]
+frobenius_list_1 = file5["frobenius_list_1"]
+
+file6 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\correlation_norms_qubit_psiminus_lambda_0.2_gamma_0.2_run18.jld2","r")
+scaled_time_2 = file6["scaled_time_2"]
+frobenius_list_2 = file6["frobenius_list_2"]
+
+file7 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\correlation_norms_qubit_psiminus_lambda_0.2_gamma_0.3_run19.jld2","r")
+scaled_time_3 = file7["scaled_time_3"]
+frobenius_list_3 = file7["frobenius_list_3"]
+
+
+file8 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\correlation_norms_qubit_psiminus_lambda_0.2_gamma_0.4_run20.jld2","r")
+scaled_time_4 = file8["scaled_time_4"]
+frobenius_list_4 = file8["frobenius_list_4"]
+
+
+
+fig = Figure()
+ax1 = Axis( fig[1,1], xlabel = "ω₀ t",  ylabel = "QMI",
+    title  = " QMI & Correlation for Two 2 level   ")
+ #add multiple lines
+ lines!(ax1,scaled_time_1,QMI_list_1,color = :red,linewidth = 2,linestyle = :dot,label = " Γ= λ/2")
+ lines!(ax1,scaled_time_2,QMI_list_2,color = :blue,linewidth = 2,linestyle = :dash,label = " Γ= λ")
+ lines!(ax1,scaled_time_3, QMI_list_3,color = :cyan,linewidth = 2,linestyle = :dashdot,label = "Γ= 3λ/2")
+ lines!(ax1,scaled_time_4, QMI_list_4,color = :magenta,linewidth = 2,linestyle = :dashdotdot,label = " Γ = 2λ")
+ axislegend(ax1, position = (1,-0.2), labelsize = 11)
+
+ax2 = Axis(fig[2,1], xlabel = "ω₀ t",ylabel = "Correlation")
+  lines!(ax2,scaled_time_1, frobenius_list_1,color = :red,linestyle = :dot,label = " Γ= λ/2")
+ lines!(ax2,scaled_time_2, frobenius_list_2,color = :blue,linewidth = 2,linestyle = :dash,label = " Γ= λ")
+ lines!(ax2,scaled_time_3, frobenius_list_3,color = :cyan,linewidth = 2,linestyle = :dashdot,label = "Γ= 3λ/2")
+ lines!(ax2,scaled_time_4, frobenius_list_4,color = :magenta,linewidth = 2,linestyle = :dashdotdot,label = "Γ= 2λ")
+ axislegend(ax2, position = (1,-0.2), labelsize = 11)
+ fig
+
+ close(file1)
+ close(file2)
+ close(file3)
+ close(file4)
+ close(file5)
+ close(file6)
+ close(file7)
+ close(file8)
+#----------------------------------
+
+
+#time evolution dig elements 3 & 5 levels
+file1 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\heom_density_data_qutrit_psiminus_lambda_0.2_gamma_0.1_run41.jld2","r")
+t_list = file1["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_1 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file1["rho_$i"]
+ # First diagonal element
+ rho11_1[i] = real(ρ[5,5])
+end
+
+
+file2 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\heom_density_data_qutrit_psiminus_lambda_0.2_gamma_0.2_run42.jld2","r")
+t_list = file2["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_2 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file2["rho_$i"]
+ # First diagonal element
+ rho11_2[i] = real(ρ[5,5])
+end
+
+
+file3 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\heom_density_data_qutrit_psiminus_lambda_0.2_gamma_0.3_run43.jld2","r")
+t_list = file3["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_3 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file3["rho_$i"]
+ # First diagonal element
+ rho11_3[i] = real(ρ[5,5])
+end
+
+
+file4 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\heom_density_data_qutrit_psiminus_lambda_0.2_gamma_0.4_run44.jld2","r")
+t_list = file4["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_4 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file4["rho_$i"]
+ # First diagonal element
+ rho11_4[i] = real(ρ[5,5])
+end
+
+
+file5 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\heom_density_data_qudit_11_lambda_0.2_gamma_0.1_run53.jld2","r")
+t_list = file5["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_5 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file5["rho_$i"]
+ # First diagonal element
+ rho11_5[i] = real(ρ[7,7])
+end
+
+
+file6 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\heom_density_data_qudit_11_lambda_0.2_gamma_0.2_run54.jld2","r")
+t_list = file6["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_6 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file6["rho_$i"]
+ # First diagonal element
+ rho11_6[i] = real(ρ[7,7])
+end
+
+
+file7 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\heom_density_data_qudit_11_lambda_0.2_gamma_0.3_run55.jld2","r")
+t_list = file7["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_7 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file7["rho_$i"]
+ # First diagonal element
+ rho11_7[i] = real(ρ[7,7])
+end
+
+
+file8 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\heom_density_data_qudit_11_lambda_0.2_gamma_0.4_run56.jld2","r")
+t_list = file8["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_8 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file8["rho_$i"]
+ # First diagonal element
+ rho11_8[i] = real(ρ[7,7])
+end
+
+
+fig = Figure()
+
+ax = Axis( fig[1,1], xlabel = "ω₀ t", ylabel = "ρ₁₁", title = "Population Evolution of ρ₁₁ of 3 level")
+#----3 level
+ lines!( ax, t_list, rho11_1, color = :red,linewidth = 2,linestyle = :dot,label = " Γ= λ/2")
+ lines!( ax, t_list, rho11_2, color = :blue,linewidth = 2,linestyle = :dash,label = " Γ= λ")
+ lines!( ax, t_list, rho11_3, color = :cyan,linewidth = 2,linestyle = :dashdot,label = " Γ=3λ/2")
+ lines!( ax, t_list, rho11_4, color = :magenta,linewidth = 2,linestyle = :dashdotdot,label = " Γ= 2λ")
+#-------------5 level
+ lines!( ax, t_list, rho11_5, color = :green,linewidth = 2,linestyle = :dot,label = " level 5\nΓ= λ/2")
+ lines!( ax, t_list, rho11_6, color = :orange,linewidth = 2,linestyle = :dot,label = " Γ= λ")
+ lines!( ax, t_list, rho11_7, color = :gray,linewidth = 2,linestyle = :dot,label = " Γ=3λ/2")
+ lines!( ax, t_list, rho11_8, color = :purple,linewidth = 2,linestyle = :dot,label = " Γ= 2λ")
+axislegend(ax, position = (0,1))
+fig
+close(file1)
+ close(file2)
+ close(file3)
+ close(file4)
+ close(file5)
+ close(file6)
+ close(file7)
+ close(file8)
+
+#-----------------------
+#---N= 5,3 projected concurrence
+file1 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\concurrence_projection_qudit_11_lambda_0.2_gamma_0.1_run53.jld2","r")
+scaled_time_1 = file1["scaled_time_1"]
+leakage_list_1 = file1["leakage_list_1"]
+
+file2 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\concurrence_projection_qudit_11_lambda_0.2_gamma_0.2_run54.jld2","r")
+scaled_time_2 = file2["scaled_time_2"]
+leakage_list_2 = file2["leakage_list_2"]
+
+
+file3 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\concurrence_projection_qudit_11_lambda_0.2_gamma_0.3_run55.jld2","r")
+scaled_time_3 = file3["scaled_time_3"]
+leakage_list_3 = file3["leakage_list_3"]
+
+file4 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 5 level data\concurrence_projection_qudit_11_lambda_0.2_gamma_0.4_run56.jld2","r")
+scaled_time_4 = file4["scaled_time_4"]
+leakage_list_4 = file4["leakage_list_4"]
+
+
+file5 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\concurrence_projection_qutrit_11_lambda_0.2_gamma_0.1_run33.jld2","r")
+scaled_time_11 = file5["scaled_time_1"]
+leakage_list_11 = file5["leakage_list_1"]
+
+file6 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\concurrence_projection_qutrit_11_lambda_0.2_gamma_0.2_run34.jld2","r")
+scaled_time_21 = file6["scaled_time_2"]
+leakage_list_21= file6["leakage_list_2"]
+
+
+file7 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\concurrence_projection_qutrit_11_lambda_0.2_gamma_0.3_run35.jld2","r")
+scaled_time_31 = file7["scaled_time_3"]
+leakage_list_31 = file7["leakage_list_3"]
+
+file8 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 3 level data\concurrence_projection_qutrit_11_lambda_0.2_gamma_0.4_run36.jld2","r")
+scaled_time_41 = file8["scaled_time_4"]
+leakage_list_41 = file8["leakage_list_4"]
+#--------------3 level
+fig = Figure()
+ ax1 = Axis(fig[1,1],
+ xlabel = "ω₀t",
+ ylabel = "Leakage for 3 level")
+ #add multiple lines
+ lines!(ax1,scaled_time_11,  leakage_list_11 ,color = :red,linewidth = 2,linestyle = :dash,label = "Γ= λ/2")
+ lines!(ax1,scaled_time_21,  leakage_list_21,color = :blue,linewidth = 2,linestyle = :dot,label = " Γ= λ")
+ lines!(ax1,scaled_time_31,leakage_list_31,color = :cyan,linewidth = 2,linestyle = :dash,label = "Γ= 3/2*λ")
+ lines!(ax1,scaled_time_41,leakage_list_41,color = :magenta,linewidth = 2,linestyle = :dot,label = "Γ= 2*λ")
+ axislegend(ax1)
+
+#-------------5 level
+ ax2 = Axis(fig[2,1],
+ xlabel = "ω₀t",
+ ylabel = "Leakage for 5 level")
+ #add multiple lines
+ lines!(ax2,scaled_time_1,  leakage_list_1 ,color = :red,linewidth = 2,linestyle = :dash,label = "Γ= λ/2")
+ lines!(ax2,scaled_time_2,  leakage_list_2,color = :blue,linewidth = 2,linestyle = :dot,label = " Γ= λ")
+ lines!(ax2,scaled_time_3,leakage_list_3,color = :cyan,linewidth = 2,linestyle = :dash,label = "Γ= 3/2*λ")
+ lines!(ax2,scaled_time_4,leakage_list_4,color = :magenta,linewidth = 2,linestyle = :dot,label = "Γ= 2*λ")
+ axislegend(ax2)
+ fig
+
+ close(file1)
+ close(file2)
+ close(file3)
+ close(file4)
+ close(file5)
+ close(file6)
+ close(file7)
+ close(file8)
+#--------------------time evolution dig level2
+file1 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\heom_density_data_qubit_psiminus_lambda_0.2_gamma_0.1_run17.jld2","r")
+t_list = file1["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_1 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file1["rho_$i"]
+ # First diagonal element
+ rho11_1[i] = real(ρ[4,4])
+end
+
+
+file2 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\heom_density_data_qubit_psiminus_lambda_0.2_gamma_0.2_run18.jld2","r")
+t_list = file2["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_2 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file2["rho_$i"]
+ # First diagonal element
+ rho11_2[i] = real(ρ[4,4])
+end
+
+
+file3 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\heom_density_data_qubit_psiminus_lambda_0.2_gamma_0.3_run19.jld2","r")
+t_list = file3["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_3 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file3["rho_$i"]
+ # First diagonal element
+ rho11_3[i] = real(ρ[4,4])
+end
+
+
+file4 = jldopen(
+raw"C:\Users\mariy\Downloads\two transmons with bosonic bath\N = 2 level data\heom_density_data_qubit_psiminus_lambda_0.2_gamma_0.4_run20.jld2","r")
+t_list = file4["t_list"]
+n_steps = length(t_list)
+# Extract rho_11
+rho11_4 = zeros(Float64, n_steps)
+for i in 1:n_steps
+ ρ = file4["rho_$i"]
+ # First diagonal element
+ rho11_4[i] = real(ρ[4,4])
+end
+
+fig = Figure()
+
+ax = Axis( fig[1,1], xlabel = "ω₀ t", ylabel = "ρ₁₁", title = "Population Evolution of ρ₁₁ for 2 level")
+#----2 level
+ lines!( ax, t_list, rho11_1, color = :red,linewidth = 2,linestyle = :dot,label = " Γ= λ/2")
+ lines!( ax, t_list, rho11_2, color = :blue,linewidth = 2,linestyle = :dash,label = " Γ= λ")
+ lines!( ax, t_list, rho11_3, color = :cyan,linewidth = 2,linestyle = :dashdot,label = " Γ=3λ/2")
+ lines!( ax, t_list, rho11_4, color = :magenta,linewidth = 2,linestyle = :dashdotdot,label = " Γ= 2λ")
+axislegend(ax, position = (1, 1))
+fig
+
+ close(file1)
+ close(file2)
+ close(file3)
+ close(file4)
+
+
